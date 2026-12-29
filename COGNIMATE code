@@ -1,0 +1,348 @@
+#include <SPI.h>
+#include <MFRC522.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+// =============== HARDWARE ===============
+#define SS_PIN 10
+#define RST_PIN 9
+
+MFRC522 rfid(SS_PIN, RST_PIN);
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// =============== RFID UIDs ===============
+const byte UID_A[]       = {0x5A, 0x1B, 0x41, 0x4F};
+const byte UID_B[]       = {0x74, 0x9F, 0x7B, 0xCB};
+const byte UID_C[]       = {0x04, 0x09, 0xA2, 0xC7};
+const byte UID_D[]       = {0x34, 0x7C, 0x70, 0xCB};
+
+const byte UID_GK[]      = {0x54, 0x6F, 0x2C, 0xCB};
+const byte UID_SCIENCE[] = {0x34, 0xCA, 0x07, 0xCB};
+
+const byte UID_REPEAT[]  = {0xF4, 0x47, 0xCA, 0xC6};
+const byte UID_START[]   = {0x34, 0xF6, 0x74, 0xCB};
+const byte UID_SKIP[]    = {0xF4, 0x76, 0xEC, 0x6C};
+
+// =============== QUESTION STRUCTURE ===============
+struct QuizQuestion {
+  const char *q;
+  const char *a;
+  const char *b;
+  const char *c;
+  const char *d;
+  char correct;
+};
+
+// =============== GK QUESTIONS ===============
+const QuizQuestion gkQuestions[10] = {
+  {"Capital of India?", "Mumbai", "Delhi", "Kolkata", "Chennai", 'B'},
+  {"Largest planet?", "Earth", "Mars", "Jupiter", "Venus", 'C'},
+  {"Red planet?", "Mars", "Saturn", "Venus", "Mercury", 'A'},
+  {"National bird?", "Parrot", "Peacock", "Eagle", "Swan", 'B'},
+  {"Japan capital?", "Osaka", "Kyoto", "Tokyo", "Hiroshima", 'C'},
+  {"Leap year days?", "364", "365", "367", "366", 'D'},
+  {"UNESCO HQ?", "Paris", "New York", "Rome", "London", 'A'},
+  {"Largest ocean?", "Pacific", "Atlantic", "Indian", "Arctic", 'A'},
+  {"Taj Mahal?", "Delhi", "Agra", "Jaipur", "Mumbai", 'B'},
+  {"First satellite?", "Rohini", "Aryabhata", "INSAT", "Bhaskara", 'B'}
+};
+
+// =============== SCIENCE QUESTIONS ===============
+const QuizQuestion scienceQuestions[10] = {
+  {"Water formula?", "CO2", "H2O", "O2", "NaCl", 'B'},
+  {"Plant pigment?", "Chlorophyll", "Haemoglobin", "Melanin", "Keratin", 'A'},
+  {"Force unit?", "Joule", "Watt", "Newton", "Pascal", 'C'},
+  {"Blood pump?", "Lungs", "Brain", "Kidney", "Heart", 'D'},
+  {"Sound needs?", "Medium", "Light", "Vacuum", "Heat", 'A'},
+  {"Scurvy vitamin?", "A", "D", "C", "K", 'C'},
+  {"Water transport?", "Xylem", "Phloem", "Stomata", "Bark", 'A'},
+  {"Lemon acid?", "Lactic", "Acetic", "Formic", "Citric", 'D'},
+  {"Liquid metal?", "Iron", "Mercury", "Copper", "Aluminium", 'B'},
+  {"Cell control?", "Ribosome", "Nucleus", "Vacuole", "Membrane", 'B'}
+};
+
+// =============== VARIABLES ===============
+const QuizQuestion *currentLesson = NULL;
+
+bool systemStarted = false;
+bool lessonActive = false;
+
+byte questionNumber = 0;
+byte score = 0;
+byte displayPage = 0;
+
+unsigned long lastPageChange = 0;
+unsigned long lastCardTime = 0;
+
+const unsigned long PAGE_INTERVAL = 3000;
+const unsigned long CARD_DELAY = 700;
+
+// =============== LCD PRINT ===============
+void printLine(byte row, const char *msg) {
+  lcd.setCursor(0, row);
+
+  byte i = 0;
+  while (msg[i] != '\0' && i < 16) {
+    lcd.print(msg[i]);
+    i++;
+  }
+
+  while (i < 16) {
+    lcd.print(' ');
+    i++;
+  }
+}
+
+// =============== UID CHECK ===============
+bool uidMatches(const byte *knownUID) {
+  if (rfid.uid.size != 4) return false;
+
+  for (byte i = 0; i < 4; i++) {
+    if (rfid.uid.uidByte[i] != knownUID[i]) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// =============== START SCREEN ===============
+void showStartScreen() {
+  lcd.clear();
+  printLine(0, "COGNIMATE AI");
+  printLine(1, "SCAN START CARD");
+}
+
+// =============== LESSON MENU ===============
+void showLessonMenu() {
+  lcd.clear();
+  printLine(0, "SELECT LESSON");
+  printLine(1, "GK / SCIENCE");
+}
+
+// =============== QUESTION DISPLAY ===============
+void showQuestion() {
+  if (!lessonActive || currentLesson == NULL) return;
+
+  lcd.clear();
+
+  if (displayPage == 0) {
+    printLine(0, currentLesson[questionNumber].q);
+    printLine(1, "");
+  }
+
+  else if (displayPage == 1) {
+    lcd.setCursor(0, 0);
+    lcd.print("A:");
+    lcd.print(currentLesson[questionNumber].a);
+
+    lcd.setCursor(0, 1);
+    lcd.print("B:");
+    lcd.print(currentLesson[questionNumber].b);
+  }
+
+  else {
+    lcd.setCursor(0, 0);
+    lcd.print("C:");
+    lcd.print(currentLesson[questionNumber].c);
+
+    lcd.setCursor(0, 1);
+    lcd.print("D:");
+    lcd.print(currentLesson[questionNumber].d);
+  }
+
+  lastPageChange = millis();
+}
+
+// =============== DISPLAY ROTATION ===============
+void updateDisplay() {
+  if (!lessonActive) return;
+
+  if (millis() - lastPageChange >= PAGE_INTERVAL) {
+    displayPage++;
+
+    if (displayPage > 2) {
+      displayPage = 0;
+    }
+
+    showQuestion();
+  }
+}
+
+// =============== START LESSON ===============
+void startLesson(byte selectedLesson) {
+  if (selectedLesson == 1) {
+    currentLesson = gkQuestions;
+  } else {
+    currentLesson = scienceQuestions;
+  }
+
+  score = 0;
+  questionNumber = 0;
+  displayPage = 0;
+  lessonActive = true;
+
+  lcd.clear();
+  printLine(0, "LESSON STARTED");
+  printLine(1, "ALL THE BEST!");
+  delay(1200);
+
+  showQuestion();
+}
+
+// =============== NEXT QUESTION ===============
+void nextQuestion() {
+  questionNumber++;
+
+  if (questionNumber >= 10) {
+    lessonActive = false;
+
+    lcd.clear();
+    printLine(0, "LESSON COMPLETE");
+    printLine(1, "FINAL SCORE");
+    delay(1500);
+
+    lcd.clear();
+    printLine(0, "YOUR SCORE");
+    lcd.setCursor(0, 1);
+    lcd.print(score);
+    lcd.print(" / 100");
+
+    delay(4000);
+    showLessonMenu();
+    return;
+  }
+
+  displayPage = 0;
+  showQuestion();
+}
+
+// =============== ANSWER CHECK ===============
+void checkAnswer(char selected) {
+  if (!lessonActive) return;
+
+  if (selected == currentLesson[questionNumber].correct) {
+    score += 10;
+
+    lcd.clear();
+    printLine(0, "CORRECT!");
+    printLine(1, "WELL DONE!");
+    delay(1200);
+
+    nextQuestion();
+  }
+
+  else {
+    lcd.clear();
+    printLine(0, "WRONG ANSWER");
+    printLine(1, "TRY AGAIN");
+    delay(1200);
+
+    showQuestion();
+  }
+}
+
+// =============== REPEAT ===============
+void repeatQuestion() {
+  if (!lessonActive) return;
+
+  displayPage = 0;
+  showQuestion();
+}
+
+// =============== SKIP ===============
+void skipQuestion() {
+  if (!lessonActive) return;
+
+  lcd.clear();
+  printLine(0, "QUESTION SKIPPED");
+  delay(1000);
+
+  nextQuestion();
+}
+
+// =============== CARD HANDLER ===============
+void handleCard() {
+
+  if (uidMatches(UID_START)) {
+    if (!systemStarted) {
+      systemStarted = true;
+
+      lcd.clear();
+      printLine(0, "SYSTEM STARTED");
+      printLine(1, "WELCOME!");
+      delay(1500);
+
+      showLessonMenu();
+    }
+    return;
+  }
+
+  if (!systemStarted) return;
+
+  if (uidMatches(UID_GK)) {
+    startLesson(1);
+    return;
+  }
+
+  if (uidMatches(UID_SCIENCE)) {
+    startLesson(2);
+    return;
+  }
+
+  if (!lessonActive) return;
+
+  if (uidMatches(UID_A)) {
+    checkAnswer('A');
+  }
+
+  else if (uidMatches(UID_B)) {
+    checkAnswer('B');
+  }
+
+  else if (uidMatches(UID_C)) {
+    checkAnswer('C');
+  }
+
+  else if (uidMatches(UID_D)) {
+    checkAnswer('D');
+  }
+
+  else if (uidMatches(UID_REPEAT)) {
+    repeatQuestion();
+  }
+
+  else if (uidMatches(UID_SKIP)) {
+    skipQuestion();
+  }
+}
+
+// =============== SETUP ===============
+void setup() {
+  Serial.begin(9600);
+
+  SPI.begin();
+  rfid.PCD_Init();
+
+  lcd.init();
+  lcd.backlight();
+
+  showStartScreen();
+}
+
+// =============== MAIN LOOP ===============
+void loop() {
+
+  updateDisplay();
+
+  if (!rfid.PICC_IsNewCardPresent()) return;
+  if (!rfid.PICC_ReadCardSerial()) return;
+
+  if (millis() - lastCardTime >= CARD_DELAY) {
+    lastCardTime = millis();
+    handleCard();
+  }
+
+  rfid.PICC_HaltA();
+  rfid.PCD_StopCrypto1();
+}
